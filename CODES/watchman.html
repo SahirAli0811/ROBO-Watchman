@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Robo Watchman</title>
+<style>
+body{background:#101820;color:#eee;font:18px system-ui;max-width:750px;margin:24px auto;padding:0 16px}canvas{width:100%;background:#081016}button{padding:10px;font:inherit}small{color:#bbc8d0}
+</style>
+<h1>Robo Watchman</h1>
+<button id="link">Connect Arduino</button>
+<p id="status" role="status">Disconnected</p>
+<canvas id="radar" width="720" height="370" aria-label="Ultrasonic scan"></canvas>
+<p>Green: over 50 cm · Red: 50 cm or closer · Bright red: buzzer zone (15 cm or closer) · Gray: no echo</p>
+<small>View uses a 100 cm scale. Farther hits appear at the outer edge. Dots fade as readings age.</small>
+<script>
+const button=document.querySelector('#link'), statusLine=document.querySelector('#status');
+const ctx=document.querySelector('#radar').getContext('2d');
+const samples=new Map(), colors={G:'#40df85',R:'#ff5656',A:'#ff2222',N:'#8998a1'};
+let reader, port, running=false, last;
+function point(a,r){return [360+r*Math.cos(a*Math.PI/180),340-r*Math.sin(a*Math.PI/180)];}
+function draw(){
+ ctx.clearRect(0,0,720,370);ctx.lineWidth=1;ctx.font='14px system-ui';
+ for(const cm of [25,50,75,100]){ctx.strokeStyle='#355563';ctx.beginPath();ctx.arc(360,340,cm*3,Math.PI,2*Math.PI);ctx.stroke();ctx.fillStyle='#aac4cf';ctx.fillText(cm+' cm',365,340-cm*3);}
+ if(last && performance.now()-last.t<1000){ctx.strokeStyle=colors[last.state];ctx.beginPath();ctx.moveTo(360,340);ctx.lineTo(...point(last.a,300));ctx.stroke();}
+ for(const [a,s] of samples){const age=performance.now()-s.t;if(age>5000){samples.delete(a);continue;}if(s.state==='N')continue;ctx.globalAlpha=1-age/5000;ctx.fillStyle=colors[s.state];ctx.beginPath();ctx.arc(...point(a,Math.min(s.cm,100)*3),s.state==='A'?8:5,0,2*Math.PI);ctx.fill();}
+ ctx.globalAlpha=1;requestAnimationFrame(draw);
+}
+draw();
+function receive(line){
+ const m=/^(\d+),(-?\d+(?:\.\d+)?),([NGRA])$/.exec(line.trim());if(!m)return;
+ const a=Number(m[1]),cm=Number(m[2]),state=m[3];if(a<30||a>150)return;
+ last={a,cm,state,t:performance.now()};samples.set(a,last);
+ statusLine.textContent=`${a}° — ${state==='N'?'No echo':cm+' cm — '+({G:'Far',R:'Close',A:'Very near · buzzer alert'}[state])}`;
+}
+button.onclick=async()=>{
+ if(running){button.disabled=true;try{await reader.cancel();}catch{}return;}
+ if(!navigator.serial){statusLine.textContent='Open this file in desktop Chrome or Edge to use USB serial.';return;}
+ button.disabled=true;let message='Disconnected';
+ try{
+  port=await navigator.serial.requestPort();await port.open({baudRate:115200});
+  reader=port.readable.getReader();running=true;samples.clear();last=null;
+  button.textContent='Disconnect';button.disabled=false;statusLine.textContent='Waiting for Arduino data…';
+  const decoder=new TextDecoder();let buffer='';
+  while(true){const {value,done}=await reader.read();if(done)break;
+   buffer+=decoder.decode(value,{stream:true});const lines=buffer.split('\n');buffer=lines.pop();if(buffer.length>256)buffer='';lines.forEach(receive);
+  }
+ }catch(e){message='Serial connection: '+e.message;}
+ finally{running=false;if(reader){reader.releaseLock();reader=null;}if(port){try{await port.close();}catch{}port=null;}
+ samples.clear();last=null;button.textContent='Connect Arduino';button.disabled=false;statusLine.textContent=message;}
+};
+</script>
+</html>
